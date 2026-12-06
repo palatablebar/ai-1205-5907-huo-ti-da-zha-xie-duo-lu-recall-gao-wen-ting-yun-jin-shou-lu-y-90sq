@@ -47,8 +47,23 @@ flowchart LR
 - `P2_OXYGEN_DEFICIT` (priority=90) -> `BLOCK` (`OXYGEN_STARVATION_BLOCK`)
 - `P3_WATER_TEMP_SPIKE` (priority=85) -> `BLOCK` (`WATER_TEMP_OVERHEAT_BLOCK`)
 - `P4_TRANSIT_DURATION_CAP` (priority=80) -> `BLOCK` (`TRANSIT_TIMEOUT_BLOCK`)
+- `P8_NEW_CITY_DATA_GAP` (priority=70) -> `BLOCK` (`NEW_CITY_DATA_GAP_BLOCK`)
 - `P6_HEAT_ADVISORY_ICEPACK` (priority=60) -> `ALLOW_WITH_ICE_PACK`
 - `P7_QUOTA_SHORTFALL` (priority=50) -> `BLOCK` (`QUOTA_EXCEEDED_BLOCK`)
+
+### 3.2.1 同城多高温窗并存与版本指纹
+
+- 同一城市允许同时挂载任意数量的半开 UTC 高温停运窗，策略存储以复合键 `(city, window_start_utc, window_end_utc)` 归并窗口；为同城补录第二窗时保留旧窗，禁止按城市覆盖。
+- 全部窗口（含 `forecast_temp_c`、`reason_note`）均参与确定性 `config_hash` 计算，任一窗口新增、删除或修改都会改变指纹并失效 M2/M4/M7 订阅缓存；门控对同城全部窗口逐一裁决，评估时刻落入任一窗口即触发 `P1_EXTREME_HEATWAVE`。
+- 发布与回滚前对全部窗口执行合法性校验：时间戳必须可解析为 UTC，且严格满足 `window_end_utc > window_start_utc`；倒置窗、缺字段窗或同 `(city, start, end)` 重复窗抛出 `InvalidEmbargoWindowError`，整单拒收。异常在 `BEGIN IMMEDIATE` 事务内触发回滚，不写入新修订、不广播，旧版本与三个订阅方的 `config_hash` 指纹保持不变；HTTP 接口映射为 `422 UNPROCESSABLE_ENTITY`。
+
+### 3.2.2 新城默认参数与保守拦截
+
+- 当目的城市既无 `city_ambient_temps_c` 气温预报、塘口 `transit_hours_by_city` 也无该城运时（且未命中任何预报窗口），判定为**新城**：召回裁决按默认气温 `new_city_default_temp_c=28.0`℃、默认运时 `new_city_default_transit_hours=30.0` 小时进行，保证可计算、不抛异常。
+- 新城同时命中 `P8_NEW_CITY_DATA_GAP` 保守拦截规则（缺乏热浪判断依据时宁拦勿漏），结果为 `BLOCK / NEW_CITY_DATA_GAP_BLOCK`，并在评估记录、拦截单与门控批量结果上打 `NEW_CITY_DEFAULT_PROFILE` 风险标记。
+- 当城市具备预报且塘口已配运时：运时未超 `max_live_transit_hours` 且气温处于 `[advisory_temp_c, heatwave_temp_c)` 加冰区间，则按 `P6_HEAT_ADVISORY_ICEPACK` 带冰放行并打 `HEAT_ADVISORY_ICE_PACK_RISK` 风险标记；运时超限仍由 `P4_TRANSIT_DURATION_CAP` 拦截。
+- 运时缺失但其它依据充分的非新城场景，运时回退 30h 默认值并打 `TRANSIT_DEFAULT_USED` 标记，保持可观测。
+- 风险标记在 M4 门控、M5 融合排序项（`FusedPondItem.risk_flags` / `FusionOutcome.city_risk_flags`）与 M7 台账（`crab_block_orders.risk_flags_json`）之间同口径贯通，排序与台账使用完全一致的标记集合。
 
 ### 3.3 SQLite WAL 持久化与原子快照
 

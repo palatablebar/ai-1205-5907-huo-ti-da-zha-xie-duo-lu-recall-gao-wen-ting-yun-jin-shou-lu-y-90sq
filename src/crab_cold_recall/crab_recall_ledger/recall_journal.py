@@ -94,8 +94,9 @@ class RecallJournalStore:
                     """
                     INSERT OR REPLACE INTO crab_block_orders (
                         block_order_id, trace_id, pond_id, dest_city, winning_rule_id,
-                        winning_priority, block_reason, config_hash, created_at_utc
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+                        winning_priority, block_reason, config_hash, risk_flags_json,
+                        created_at_utc
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                     """,
                     (
                         bo.block_order_id,
@@ -106,6 +107,7 @@ class RecallJournalStore:
                         bo.winning_priority,
                         bo.block_reason,
                         bo.config_hash,
+                        json.dumps(list(bo.risk_flags), ensure_ascii=False),
                         bo.created_at_utc,
                     ),
                 )
@@ -163,14 +165,26 @@ class RecallJournalStore:
             rows = conn.execute(
                 """
                 SELECT block_order_id, trace_id, pond_id, dest_city, winning_rule_id,
-                       winning_priority, block_reason, config_hash, created_at_utc
+                       winning_priority, block_reason, config_hash, risk_flags_json,
+                       created_at_utc
                 FROM crab_block_orders
                 ORDER BY rowid DESC
                 LIMIT ?;
                 """,
                 (safe_limit,),
             ).fetchall()
-        return [dict(row) for row in rows]
+        orders: list[dict[str, Any]] = []
+        for row in rows:
+            item = dict(row)
+            raw_flags = item.pop("risk_flags_json", "[]")
+            try:
+                parsed = json.loads(raw_flags) if raw_flags else []
+            except json.JSONDecodeError:
+                parsed = []
+            # Same口径 as the gate: ledger rows expose risk_flags alongside block reason.
+            item["risk_flags"] = [str(flag) for flag in parsed]
+            orders.append(item)
+        return orders
 
     def fetch_policy_sync_events(self, limit: int = 30) -> list[PolicySyncAudit]:
         """Query policy config_hash broadcast audit events."""

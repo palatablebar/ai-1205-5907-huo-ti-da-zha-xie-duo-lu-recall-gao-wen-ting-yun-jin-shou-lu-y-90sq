@@ -17,6 +17,7 @@ from crab_cold_recall.cli import (
 )
 from crab_cold_recall.core.crab_wal_db import OptimisticLockConflictError
 from crab_cold_recall.embargo_policy_store.contracts import (
+    InvalidEmbargoWindowError,
     PolicyRollbackCommand,
     PolicyUpdateCommand,
 )
@@ -176,6 +177,20 @@ class CrabRecallHttpHandler(BaseHTTPRequestHandler):
                 )
                 receipt = self.runtime.policy_store.update_embargo_policy(cmd)
                 self._send_json(HTTPStatus.OK, receipt.to_dict())
+            except InvalidEmbargoWindowError as exc:
+                # Whole publish rejected: WAL tx rolled back, old revision and subscriber
+                # config_hash fingerprints remain unchanged.
+                self._send_json(
+                    HTTPStatus.UNPROCESSABLE_ENTITY,
+                    {
+                        "error": str(exc),
+                        "error_code": "INVALID_EMBARGO_WINDOW",
+                        "reason": exc.reason,
+                        "city": exc.city,
+                        "window_start_utc": exc.window_start_utc,
+                        "window_end_utc": exc.window_end_utc,
+                    },
+                )
             except OptimisticLockConflictError as exc:
                 self._send_json(
                     HTTPStatus.CONFLICT,

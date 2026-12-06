@@ -16,8 +16,12 @@ from crab_cold_recall.core.crab_wal_db import (
 )
 from crab_cold_recall.embargo_policy_store.contracts import (
     EmbargoPolicySnapshot,
+    InvalidEmbargoWindowError,
     PolicyRollbackCommand,
     PolicyUpdateCommand,
+)
+from crab_cold_recall.heatwave_embargo_gate.embargo_evaluator import (
+    parse_utc_timestamp,
 )
 
 
@@ -25,8 +29,84 @@ def _utc_now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def window_identity(entry: dict[str, Any]) -> tuple[str, str, str]:
+    """Composite key (city, window_start_utc, window_end_utc) so same-city windows coexist."""
+    return (
+        str(entry.get("city", "")),
+        str(entry.get("window_start_utc", "")),
+        str(entry.get("window_end_utc", "")),
+    )
+
+
+def validate_heatwave_window(entry: dict[str, Any]) -> None:
+    """Reject malformed/inverted half-open UTC windows before any policy revision is written."""
+    city = str(entry.get("city", "")).strip()
+    start_raw = str(entry.get("window_start_utc", "")).strip()
+    end_raw = str(entry.get("window_end_utc", "")).strip()
+    if not city:
+        raise InvalidEmbargoWindowError("missing city", city=city, window_start_utc=start_raw, window_end_utc=end_raw)
+    if not start_raw or not end_raw:
+        raise InvalidEmbargoWindowError(
+            "missing window boundary", city=city, window_start_utc=start_raw, window_end_utc=end_raw
+        )
+    try:
+        start_dt = parse_utc_timestamp(start_raw)
+        end_dt = parse_utc_timestamp(end_raw)
+    except ValueError as exc:
+        raise InvalidEmbargoWindowError(
+            f"unparseable UTC timestamp: {exc}",
+            city=city,
+            window_start_utc=start_raw,
+            window_end_utc=end_raw,
+        ) from exc
+    if end_dt <= start_dt:
+        raise InvalidEmbargoWindowError(
+            "inverted window: window_end_utc must be strictly after window_start_utc",
+            city=city,
+            window_start_utc=start_raw,
+            window_end_utc=end_raw,
+        )
+
+
+def normalize_embargo_windows(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Validate every window and deterministically order them without dropping any."""
+    validated: list[dict[str, Any]] = []
+    seen: set[tuple[str, str, str]] = set()
+    for raw_entry in entries:
+        entry = dict(raw_entry)
+        validate_heatwave_window(entry)
+        identity = window_identity(entry)
+        if identity in seen:
+            raise InvalidEmbargoWindowError(
+                "duplicate window for same city and interval",
+                city=identity[0],
+                window_start_utc=identity[1],
+                window_end_utc=identity[2],
+            )
+        seen.add(identity)
+        validated.append(entry)
+    validated.sort(key=window_identity)
+    return validated
+
+
 def compute_policy_config_hash(revision: int, payload: dict[str, Any]) -> str:
-    """Compute deterministic 16-char SHA-256 hash over canonical policy payload + revision."""
+    """Compute deterministic 16-char SHA-256 hash over canonical policy payload + revision.
+
+    Every heatwave window of a city is folded into the fingerprint (composite key
+    city + start + end plus forecast temperature and note), so adding a second
+    window to a city always changes the hash and invalidates subscriber caches.
+    """
+    canonical_windows = [
+        {
+            "city": str(item.get("city", "")),
+            "window_start_utc": str(item.get("window_start_utc", "")),
+            "window_end_utc": str(item.get("window_end_utc", "")),
+            "forecast_temp_c": float(item.get("forecast_temp_c", 0.0)),
+            "reason_note": str(item.get("reason_note", "")),
+        }
+        for item in payload.get("embargo_cities", [])
+    ]
+    canonical_windows.sort(key=window_identity)
     canonical_body = {
         "revision": revision,
         "heatwave_temp_c": float(payload.get("heatwave_temp_c", 37.0)),
@@ -34,13 +114,14 @@ def compute_policy_config_hash(revision: int, payload: dict[str, Any]) -> str:
         "max_water_temp_c": float(payload.get("max_water_temp_c", 29.5)),
         "min_oxygen_mg_l": float(payload.get("min_oxygen_mg_l", 5.0)),
         "max_live_transit_hours": float(payload.get("max_live_transit_hours", 36.0)),
+        "new_city_default_temp_c": float(payload.get("new_city_default_temp_c", 28.0)),
+        "new_city_default_transit_hours": float(
+            payload.get("new_city_default_transit_hours", 30.0)
+        ),
         "dead_crab_claim_threshold": float(payload.get("dead_crab_claim_threshold", 0.035)),
         "circuit_open": bool(payload.get("circuit_open", False)),
         "blocked_lakes": sorted(str(x) for x in payload.get("blocked_lakes", [])),
-        "embargo_cities": sorted(
-            payload.get("embargo_cities", []),
-            key=lambda item: (str(item.get("city", "")), str(item.get("window_start_utc", ""))),
-        ),
+        "embargo_cities": canonical_windows,
         "city_ambient_temps_c": dict(sorted(dict(payload.get("city_ambient_temps_c", {})).items())),
     }
     encoded = json.dumps(canonical_body, ensure_ascii=False, sort_keys=True).encode("utf-8")
@@ -79,6 +160,9 @@ class PolicyWalStore:
             revision = int(initial_policy.get("revision", 1))
             payload = deepcopy(initial_policy)
             payload["revision"] = revision
+            payload["embargo_cities"] = normalize_embargo_windows(
+                list(payload.get("embargo_cities", []))
+            )
             config_hash = compute_policy_config_hash(revision, payload)
             now = _utc_now()
             conn.execute(
@@ -170,15 +254,40 @@ class PolicyWalStore:
             next_rev = actual_rev + 1
             next_payload["revision"] = next_rev
 
-            existing_cities = {
-                str(item["city"]): dict(item)
+            # Validate every incoming window BEFORE mutating persisted state: an invalid
+            # (inverted/malformed/duplicate) window rejects the whole publish and the
+            # surrounding BEGIN IMMEDIATE transaction rolls back, leaving the old revision
+            # and all subscriber config_hash fingerprints untouched.
+            incoming_entries = [dict(item) for item in cmd.add_embargo_cities]
+            for entry in incoming_entries:
+                validate_heatwave_window(entry)
+
+            # Same-city multi-window coexistence: key by (city, start, end) instead of
+            # city alone, so publishing a second window never overwrites the first.
+            existing_windows = {
+                window_identity(item): dict(item)
                 for item in next_payload.get("embargo_cities", [])
             }
-            for city_name in cmd.remove_embargo_cities:
-                existing_cities.pop(city_name, None)
-            for new_entry in cmd.add_embargo_cities:
-                existing_cities[str(new_entry["city"])] = dict(new_entry)
-            next_payload["embargo_cities"] = list(existing_cities.values())
+            removed_cities = {str(city) for city in cmd.remove_embargo_cities}
+            if removed_cities:
+                existing_windows = {
+                    identity: item
+                    for identity, item in existing_windows.items()
+                    if identity[0] not in removed_cities
+                }
+            for new_entry in incoming_entries:
+                identity = window_identity(new_entry)
+                if identity in existing_windows:
+                    raise InvalidEmbargoWindowError(
+                        "duplicate window for same city and interval",
+                        city=identity[0],
+                        window_start_utc=identity[1],
+                        window_end_utc=identity[2],
+                    )
+                existing_windows[identity] = new_entry
+            next_payload["embargo_cities"] = normalize_embargo_windows(
+                list(existing_windows.values())
+            )
 
             if cmd.city_temp_overrides:
                 temps = dict(next_payload.get("city_ambient_temps_c", {}))
@@ -255,6 +364,9 @@ class PolicyWalStore:
             next_rev = actual_rev + 1
             restored_payload = deepcopy(target.payload)
             restored_payload["revision"] = next_rev
+            restored_payload["embargo_cities"] = normalize_embargo_windows(
+                list(restored_payload.get("embargo_cities", []))
+            )
             new_hash = compute_policy_config_hash(next_rev, restored_payload)
             now = _utc_now()
             conn.execute(

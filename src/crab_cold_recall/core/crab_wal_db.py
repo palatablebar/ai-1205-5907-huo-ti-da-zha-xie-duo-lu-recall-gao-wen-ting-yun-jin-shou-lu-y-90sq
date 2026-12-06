@@ -146,6 +146,7 @@ class CrabWalDatabase:
                         winning_priority INTEGER NOT NULL,
                         block_reason TEXT NOT NULL,
                         config_hash TEXT NOT NULL,
+                        risk_flags_json TEXT NOT NULL DEFAULT '[]',
                         created_at_utc TEXT NOT NULL
                     );
 
@@ -158,6 +159,16 @@ class CrabWalDatabase:
                     );
                     """
                 )
+                # Lightweight migration for databases created before risk_flags existed.
+                block_columns = {
+                    str(row["name"])
+                    for row in conn.execute("PRAGMA table_info(crab_block_orders);").fetchall()
+                }
+                if "risk_flags_json" not in block_columns:
+                    conn.execute(
+                        "ALTER TABLE crab_block_orders "
+                        "ADD COLUMN risk_flags_json TEXT NOT NULL DEFAULT '[]';"
+                    )
             finally:
                 conn.close()
 

@@ -5,12 +5,14 @@ from __future__ import annotations
 import json
 import tempfile
 import unittest
+from copy import deepcopy
 from pathlib import Path
 
 from crab_cold_recall.core.crab_wal_db import CrabWalDatabase, OptimisticLockConflictError
 from crab_cold_recall.crab_recall_ledger import CrabRecallLedgerService
 from crab_cold_recall.embargo_policy_store import (
     EmbargoPolicyService,
+    InvalidEmbargoWindowError,
     PolicyRollbackCommand,
     PolicyUpdateCommand,
 )
@@ -122,6 +124,159 @@ class TestEmbargoPolicyStore(unittest.TestCase):
         self.assertTrue(decision.receipt.all_synchronized())
         self.assertTrue(self.policy_service.get_active_policy().payload["circuit_open"])
         self.assertTrue(Path(decision.receipt.snapshot_path).is_file())
+
+    def test_same_city_second_window_coexists_without_losing_first(self) -> None:
+        """Adding a second heatwave window for a city keeps both windows in the revision."""
+        chongqing_windows_before = [
+            w for w in self.initial_policy["embargo_cities"] if w["city"] == "重庆"
+        ]
+        self.assertEqual(len(chongqing_windows_before), 1)
+        receipt = self.policy_service.update_embargo_policy(
+            PolicyUpdateCommand(
+                expected_revision=1,
+                add_embargo_cities=(
+                    {
+                        "city": "重庆",
+                        "window_start_utc": "2026-09-20T00:00:00Z",
+                        "window_end_utc": "2026-09-22T00:00:00Z",
+                        "forecast_temp_c": 38.6,
+                        "reason_note": "二次秋老虎追加停运窗",
+                    },
+                ),
+                note="chongqing_second_heatwave_window",
+            )
+        )
+        self.assertEqual(receipt.revision, 2)
+        active = self.policy_service.get_active_policy()
+        chongqing_windows = [
+            w for w in active.payload["embargo_cities"] if w["city"] == "重庆"
+        ]
+        self.assertEqual(len(chongqing_windows), 2)
+        starts = sorted(w["window_start_utc"] for w in chongqing_windows)
+        self.assertEqual(
+            starts,
+            ["2026-09-12T04:00:00Z", "2026-09-20T00:00:00Z"],
+        )
+        # Both windows enter the version fingerprint, so the hash changed.
+        self.assertNotEqual(receipt.config_hash, self.init_receipt.config_hash)
+        # Gate subscriber received the payload with both windows.
+        gate_policy = self.embargo_gate.get_active_policy()
+        self.assertEqual(
+            len([w for w in gate_policy["embargo_cities"] if w["city"] == "重庆"]),
+            2,
+        )
+
+    def test_inverted_window_rejects_whole_publish_and_preserves_old_revision(self) -> None:
+        """An inverted (end <= start) window rolls back; old revision + hashes survive."""
+        old_revision = self.policy_service.get_active_policy().revision
+        old_gate_hash = self.embargo_gate.bound_config_hash
+        old_ledger_hash = self.ledger.bound_config_hash
+        with self.assertRaises(InvalidEmbargoWindowError) as ctx:
+            self.policy_service.update_embargo_policy(
+                PolicyUpdateCommand(
+                    expected_revision=1,
+                    add_embargo_cities=(
+                        {
+                            "city": "西安",
+                            "window_start_utc": "2026-09-25T00:00:00Z",
+                            "window_end_utc": "2026-09-24T00:00:00Z",
+                            "forecast_temp_c": 38.0,
+                            "reason_note": "倒置窗非法发布",
+                        },
+                    ),
+                    note="inverted_window_probe",
+                )
+            )
+        self.assertIn("inverted", ctx.exception.reason)
+        active = self.policy_service.get_active_policy()
+        self.assertEqual(active.revision, old_revision)
+        self.assertEqual(active.config_hash, self.init_receipt.config_hash)
+        # Subscriber fingerprints untouched because broadcast never ran.
+        self.assertEqual(self.embargo_gate.bound_config_hash, old_gate_hash)
+        self.assertEqual(self.ledger.bound_config_hash, old_ledger_hash)
+        # The invalid city never entered the policy payload.
+        self.assertNotIn("西安", [w["city"] for w in active.payload["embargo_cities"]])
+        # Snapshot file still describes the old revision.
+        snapshot = json.loads(
+            Path(self.init_receipt.snapshot_path).read_text(encoding="utf-8")
+        )
+        self.assertEqual(snapshot["revision"], old_revision)
+
+    def test_duplicate_same_interval_window_is_rejected(self) -> None:
+        """Republishing an identical (city, start, end) window is rejected, not overwritten."""
+        with self.assertRaises(InvalidEmbargoWindowError):
+            self.policy_service.update_embargo_policy(
+                PolicyUpdateCommand(
+                    expected_revision=1,
+                    add_embargo_cities=(
+                        {
+                            "city": "武汉",
+                            "window_start_utc": "2026-09-13T00:00:00Z",
+                            "window_end_utc": "2026-09-16T12:00:00Z",
+                            "forecast_temp_c": 39.9,
+                            "reason_note": "重复窗尝试覆盖",
+                        },
+                    ),
+                    note="duplicate_window_probe",
+                )
+            )
+        self.assertEqual(self.policy_service.get_active_policy().revision, 1)
+
+    def test_remove_embargo_city_drops_all_of_its_coexisting_windows(self) -> None:
+        """Removing a city removes every window of that city; other cities stay intact."""
+        self.policy_service.update_embargo_policy(
+            PolicyUpdateCommand(
+                expected_revision=1,
+                add_embargo_cities=(
+                    {
+                        "city": "重庆",
+                        "window_start_utc": "2026-09-20T00:00:00Z",
+                        "window_end_utc": "2026-09-22T00:00:00Z",
+                        "forecast_temp_c": 38.6,
+                        "reason_note": "追加窗",
+                    },
+                ),
+                note="add_second_cq_window",
+            )
+        )
+        receipt = self.policy_service.update_embargo_policy(
+            PolicyUpdateCommand(
+                expected_revision=2,
+                remove_embargo_cities=("重庆",),
+                note="lift_chongqing_embargo",
+            )
+        )
+        self.assertEqual(receipt.revision, 3)
+        cities = [w["city"] for w in self.policy_service.get_active_policy().payload["embargo_cities"]]
+        self.assertNotIn("重庆", cities)
+        self.assertIn("吐鲁番", cities)
+        self.assertIn("武汉", cities)
+
+    def test_every_coexisting_window_changes_config_hash_fingerprint(self) -> None:
+        """Each additional window is folded into the deterministic config hash."""
+        from crab_cold_recall.embargo_policy_store.policy_wal_store import (
+            compute_policy_config_hash,
+        )
+
+        payload = deepcopy(self.initial_policy)
+        hash_one = compute_policy_config_hash(1, payload)
+        payload_with_extra = deepcopy(payload)
+        payload_with_extra["embargo_cities"].append(
+            {
+                "city": "重庆",
+                "window_start_utc": "2026-09-20T00:00:00Z",
+                "window_end_utc": "2026-09-22T00:00:00Z",
+                "forecast_temp_c": 38.6,
+                "reason_note": "追加窗",
+            }
+        )
+        hash_two = compute_policy_config_hash(2, payload_with_extra)
+        self.assertNotEqual(hash_one, hash_two)
+        # Hash is deterministic for identical payloads.
+        self.assertEqual(
+            hash_two,
+            compute_policy_config_hash(2, deepcopy(payload_with_extra)),
+        )
 
 
 if __name__ == "__main__":

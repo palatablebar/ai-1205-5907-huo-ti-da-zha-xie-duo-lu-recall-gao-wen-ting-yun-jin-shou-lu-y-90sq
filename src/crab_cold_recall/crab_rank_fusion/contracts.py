@@ -63,6 +63,7 @@ class FusedPondItem:
     ice_pack_required: bool
     gate_verdict: str
     config_hash: str
+    risk_flags: tuple[str, ...] = field(default_factory=tuple)
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize fused candidate item into JSON dictionary."""
@@ -86,6 +87,7 @@ class FusedPondItem:
             "ice_pack_required": self.ice_pack_required,
             "gate_verdict": self.gate_verdict,
             "config_hash": self.config_hash,
+            "risk_flags": list(self.risk_flags),
         }
 
 
@@ -104,6 +106,8 @@ class FusionOutcome:
     block_orders: tuple[BlockOrder, ...]
     fallback_action: str = ""
     warnings: tuple[str, ...] = field(default_factory=tuple)
+    city_risk_flags: tuple[str, ...] = field(default_factory=tuple)
+    is_new_city: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize fusion outcome for ledger persistence and API response."""
@@ -119,4 +123,6 @@ class FusionOutcome:
             "block_orders": [bo.to_dict() for bo in self.block_orders],
             "fallback_action": self.fallback_action,
             "warnings": list(self.warnings),
+            "city_risk_flags": list(self.city_risk_flags),
+            "is_new_city": self.is_new_city,
         }

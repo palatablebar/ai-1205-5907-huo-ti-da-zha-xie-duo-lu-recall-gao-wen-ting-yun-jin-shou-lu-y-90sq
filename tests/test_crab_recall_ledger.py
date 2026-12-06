@@ -51,6 +51,7 @@ def _build_sample_outcome(trace_id: str, config_hash: str, rev: int) -> FusionOu
         transit_hours=12.0,
         config_hash=config_hash,
         created_at_utc="2026-09-14T08:00:00Z",
+        risk_flags=("NEW_CITY_DEFAULT_PROFILE",),
     )
     return FusionOutcome(
         trace_id=trace_id,
@@ -62,6 +63,8 @@ def _build_sample_outcome(trace_id: str, config_hash: str, rev: int) -> FusionOu
         ranked_ponds=(item,),
         probabilities=(1.0,),
         block_orders=(block,),
+        city_risk_flags=("NEW_CITY_DEFAULT_PROFILE",),
+        is_new_city=True,
     )
 
 
@@ -103,6 +106,25 @@ class TestCrabRecallLedger(unittest.TestCase):
         self.assertEqual(len(blocks), 1)
         self.assertEqual(blocks[0]["pond_id"], "XH-LOWOX-07")
         self.assertEqual(blocks[0]["block_reason"], "OXYGEN_STARVATION_BLOCK")
+
+    def test_block_order_risk_flags_persisted_with_same_semantics_as_gate(self) -> None:
+        """Ledger block orders carry the identical risk_flags the gate emitted."""
+        intent = self.parser.parse_raw("阳澄湖 公4.0两 8只", "兰州", trace_id="trace-risk-06")
+        outcome = _build_sample_outcome("trace-risk-06", "ledger-hash-r1", 1)
+        self.ledger.record_outcome(intent, outcome)
+        blocks = self.ledger.list_block_orders(limit=10)
+        self.assertEqual(blocks[0]["risk_flags"], ["NEW_CITY_DEFAULT_PROFILE"])
+        # The full outcome payload (ranked + block orders + city flags) is stored as JSON.
+        record = self.ledger.list_recent(limit=1)[0]
+        stored_outcome = record.payload["outcome"]
+        self.assertTrue(stored_outcome["is_new_city"])
+        self.assertEqual(
+            stored_outcome["city_risk_flags"], ["NEW_CITY_DEFAULT_PROFILE"]
+        )
+        self.assertEqual(
+            stored_outcome["block_orders"][0]["risk_flags"],
+            ["NEW_CITY_DEFAULT_PROFILE"],
+        )
 
     def test_policy_sync_audit_recorded_in_wal(self) -> None:
         self.ledger.apply_policy_version(revision=2, config_hash="ledger-hash-r2")

@@ -126,6 +126,8 @@ def fuse_calibrated_candidates(
             block_orders=gate_outcome.block_orders,
             fallback_action="REJECT_NON_FRESH_QUERY",
             warnings=("FREE_ENERGY_OOD_THRESHOLD_EXCEEDED",),
+            city_risk_flags=gate_outcome.city_risk_flags,
+            is_new_city=gate_outcome.is_new_city,
         )
 
     # Empty recall set protection
@@ -142,6 +144,8 @@ def fuse_calibrated_candidates(
             block_orders=gate_outcome.block_orders,
             fallback_action="SUGGEST_ALTERNATIVE_LAKE_OR_BOX_SPEC",
             warnings=("EMPTY_RECALL_CANDIDATE_POOL",),
+            city_risk_flags=gate_outcome.city_risk_flags,
+            is_new_city=gate_outcome.is_new_city,
         )
 
     shippable_set = set(gate_outcome.shippable_pond_ids)
@@ -161,6 +165,8 @@ def fuse_calibrated_candidates(
             block_orders=gate_outcome.block_orders,
             fallback_action="SUGGEST_FROZEN_OR_DEFERRED_DELIVERY",
             warnings=("ALL_CANDIDATES_BLOCKED_BY_EMBARGO_GATE",),
+            city_risk_flags=gate_outcome.city_risk_flags,
+            is_new_city=gate_outcome.is_new_city,
         )
 
     # Channel-wise Z-Score standardization over shippable pool
@@ -197,6 +203,7 @@ def fuse_calibrated_candidates(
         gate_eval = gate_outcome.evaluations.get(pid)
         ice_pack = gate_eval.ice_pack_required if gate_eval else False
         verdict = gate_eval.verdict if gate_eval else "ALLOW"
+        risk_flags = gate_eval.risk_flags if gate_eval else ()
 
         placeholder = FusedPondItem(
             pond_id=pid,
@@ -218,6 +225,7 @@ def fuse_calibrated_candidates(
             ice_pack_required=ice_pack,
             gate_verdict=verdict,
             config_hash=gate_outcome.config_hash,
+            risk_flags=risk_flags,
         )
         scored_rows.append((fused_logit, placeholder))
 
@@ -247,6 +255,7 @@ def fuse_calibrated_candidates(
             ice_pack_required=item.ice_pack_required,
             gate_verdict=item.gate_verdict,
             config_hash=item.config_hash,
+            risk_flags=item.risk_flags,
         )
         for rank, ((_, item), prob) in enumerate(zip(scored_rows, probs), start=1)
     )
@@ -263,4 +272,6 @@ def fuse_calibrated_candidates(
         block_orders=gate_outcome.block_orders,
         fallback_action="",
         warnings=gate_outcome.warnings,
+        city_risk_flags=gate_outcome.city_risk_flags,
+        is_new_city=gate_outcome.is_new_city,
     )

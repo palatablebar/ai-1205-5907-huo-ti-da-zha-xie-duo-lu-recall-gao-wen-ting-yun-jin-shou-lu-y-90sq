@@ -80,22 +80,61 @@ def evaluate_pond_against_policy(
     max_transit_hours = float(policy.get("max_live_transit_hours", 36.0))
     circuit_open = bool(policy.get("circuit_open", False))
 
+    # New-city safety defaults: cities without ambient-temperature configuration and
+    # without pond-level transit duration are recalled under 28C / 30h assumptions.
+    new_city_default_temp_c = float(policy.get("new_city_default_temp_c", 28.0))
+    new_city_default_transit_hours = float(
+        policy.get("new_city_default_transit_hours", 30.0)
+    )
+
     city_temps: dict[str, float] = {
         str(k): float(v) for k, v in dict(policy.get("city_ambient_temps_c", {})).items()
     }
-    ambient_temp_c = city_temps.get(intent.dest_city, 28.0)
+    forecast_available = intent.dest_city in city_temps
 
+    # Every coexisting window of the destination city participates in the verdict;
+    # hitting any half-open window [start, end) triggers the extreme-heatwave block.
     eval_dt = parse_utc_timestamp(intent.eval_time_utc)
     in_heatwave_window = False
+    matched_window_temps: list[float] = []
     for raw_win in policy.get("embargo_cities", []):
         win = CityHeatwaveWindow.from_dict(raw_win)
         if win.city != intent.dest_city:
             continue
         if is_in_half_open_utc_window(eval_dt, win.window_start_utc, win.window_end_utc):
             in_heatwave_window = True
-            ambient_temp_c = max(ambient_temp_c, win.forecast_temp_c)
+            matched_window_temps.append(win.forecast_temp_c)
 
-    transit_hours = float(pond.transit_hours_by_city.get(intent.dest_city, 30.0))
+    transit_configured = intent.dest_city in pond.transit_hours_by_city
+    if transit_configured:
+        transit_hours = float(pond.transit_hours_by_city[intent.dest_city])
+    else:
+        transit_hours = new_city_default_transit_hours
+
+    # A city is "new" when neither ambient forecast nor per-pond transit duration is
+    # configured for it. Forecast-bearing embargo windows count as forecast evidence.
+    is_new_city = (
+        not forecast_available
+        and not transit_configured
+        and not matched_window_temps
+    )
+
+    risk_flags: list[str] = []
+    if is_new_city:
+        risk_flags.append("NEW_CITY_DEFAULT_PROFILE")
+    if not transit_configured:
+        # Transit duration came from the 30h default rather than pond-level evidence.
+        risk_flags.append("TRANSIT_DEFAULT_USED")
+    if is_new_city:
+        ambient_temp_c = new_city_default_temp_c
+    else:
+        ambient_temp_c = (
+            city_temps[intent.dest_city] if forecast_available else new_city_default_temp_c
+        )
+    if matched_window_temps:
+        ambient_temp_c = max(ambient_temp_c, max(matched_window_temps))
+    if in_heatwave_window:
+        risk_flags.append("HEATWAVE_WINDOW_HIT")
 
     matched: list[EmbargoRuleSpec] = []
 
@@ -120,10 +159,27 @@ def evaluate_pond_against_policy(
         _add_rule("P3_WATER_TEMP_SPIKE", 85, "BLOCK", "WATER_TEMP_OVERHEAT_BLOCK")
     if transit_hours > max_transit_hours:
         _add_rule("P4_TRANSIT_DURATION_CAP", 80, "BLOCK", "TRANSIT_TIMEOUT_BLOCK")
-    if advisory_temp_c <= ambient_temp_c < heatwave_temp_c:
+    # Conservative new-city guard: when the destination lacks forecast evidence and
+    # pond-level transit duration, heatwave risk cannot be ruled out, so block rather
+    # than silently release. Configured cities keep their original advisory behavior.
+    if is_new_city:
+        _add_rule("P8_NEW_CITY_DATA_GAP", 70, "BLOCK", "NEW_CITY_DATA_GAP_BLOCK")
+    elif advisory_temp_c <= ambient_temp_c < heatwave_temp_c:
         _add_rule("P6_HEAT_ADVISORY_ICEPACK", 60, "ALLOW_WITH_ICE_PACK", "HEAT_ADVISORY_ICE_PACK")
     if pond.daily_quota_boxes < intent.requested_boxes:
         _add_rule("P7_QUOTA_SHORTFALL", 50, "BLOCK", "QUOTA_EXCEEDED_BLOCK")
+
+    # Risk flag for the evidence-based release path: forecast + transit both present,
+    # within transit cap and below hard heatwave threshold -> ship with ice pack.
+    if (
+        not is_new_city
+        and not in_heatwave_window
+        and forecast_available
+        and transit_configured
+        and transit_hours <= max_transit_hours
+        and advisory_temp_c <= ambient_temp_c < heatwave_temp_c
+    ):
+        risk_flags.append("HEAT_ADVISORY_ICE_PACK_RISK")
 
     if not matched:
         eval_record = EmbargoEvaluation(
@@ -138,6 +194,10 @@ def evaluate_pond_against_policy(
             transit_hours=transit_hours,
             ambient_temp_c=ambient_temp_c,
             config_hash=config_hash,
+            risk_flags=tuple(dict.fromkeys(risk_flags)),
+            is_new_city=is_new_city,
+            transit_data_available=transit_configured,
+            forecast_data_available=forecast_available or bool(matched_window_temps),
         )
         return eval_record, None
 
@@ -160,6 +220,10 @@ def evaluate_pond_against_policy(
         transit_hours=transit_hours,
         ambient_temp_c=ambient_temp_c,
         config_hash=config_hash,
+        risk_flags=tuple(dict.fromkeys(risk_flags)),
+        is_new_city=is_new_city,
+        transit_data_available=transit_configured,
+        forecast_data_available=forecast_available or bool(matched_window_temps),
     )
 
     if shippable:
@@ -180,6 +244,7 @@ def evaluate_pond_against_policy(
         transit_hours=transit_hours,
         config_hash=config_hash,
         created_at_utc=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        risk_flags=tuple(dict.fromkeys(risk_flags)),
     )
     return eval_record, block_order
 
@@ -205,6 +270,8 @@ def evaluate_pond_batch(
     block_orders: list[BlockOrder] = []
 
     seen_ids: set[str] = set()
+    city_is_new = False
+    city_risk_flags: list[str] = []
     for pond in ponds:
         if pond.pond_id in seen_ids:
             continue
@@ -216,6 +283,10 @@ def evaluate_pond_batch(
             config_hash=config_hash,
         )
         evaluations[pond.pond_id] = eval_item
+        city_is_new = city_is_new or eval_item.is_new_city
+        for flag in eval_item.risk_flags:
+            if flag not in city_risk_flags:
+                city_risk_flags.append(flag)
         if eval_item.shippable:
             shippable_ids.append(pond.pond_id)
         if block_order is not None:
@@ -232,4 +303,6 @@ def evaluate_pond_batch(
         block_orders=tuple(block_orders),
         hash_mismatch_detected=hash_mismatch,
         warnings=tuple(dict.fromkeys(warnings)),
+        city_risk_flags=tuple(city_risk_flags),
+        is_new_city=city_is_new,
     )

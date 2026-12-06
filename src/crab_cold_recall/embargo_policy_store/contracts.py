@@ -6,6 +6,23 @@ from dataclasses import dataclass, field
 from typing import Any
 
 
+class InvalidEmbargoWindowError(ValueError):
+    """Raised when a published heatwave window is invalid (inverted/duplicate/malformed).
+
+    The WAL transaction is rolled back before this exception propagates, so the
+    previous active revision, its config_hash, and every subscriber fingerprint
+    remain untouched.
+    """
+
+    def __init__(self, reason: str, city: str = "", window_start_utc: str = "", window_end_utc: str = "") -> None:
+        self.reason = reason
+        self.city = city
+        self.window_start_utc = window_start_utc
+        self.window_end_utc = window_end_utc
+        detail = f"{reason}: city={city or '?'}, start={window_start_utc or '?'}, end={window_end_utc or '?'}"
+        super().__init__(detail)
+
+
 @dataclass(frozen=True)
 class EmbargoPolicySnapshot:
     """Versioned embargo policy record persisted in SQLite WAL."""

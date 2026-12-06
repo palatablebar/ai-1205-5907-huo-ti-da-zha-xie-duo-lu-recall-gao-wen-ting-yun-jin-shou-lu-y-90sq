@@ -248,6 +248,144 @@ class TestEndToEndWorkflow(unittest.TestCase):
             server.server_close()
             thread.join(timeout=2)
 
+    def test_http_inverted_window_returns_422_and_keeps_old_fingerprint(self) -> None:
+        """Publishing an inverted window over HTTP yields 422 and preserves revision/hash."""
+        server = create_crab_http_server(
+            host="127.0.0.1",
+            port=0,
+            db_path=self.tmp_path / "http_inverted.db",
+        )
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/healthz", timeout=3) as resp:
+                before = json.loads(resp.read().decode("utf-8"))
+            self.assertEqual(before["policy_revision"], 1)
+
+            bad_payload = {
+                "expected_revision": 1,
+                "add_embargo_cities": [
+                    {
+                        "city": "西安",
+                        "window_start_utc": "2026-09-25T00:00:00Z",
+                        "window_end_utc": "2026-09-24T00:00:00Z",
+                        "forecast_temp_c": 38.0,
+                        "reason_note": "倒置窗",
+                    }
+                ],
+                "note": "inverted_http_probe",
+            }
+            req_bad = urllib.request.Request(
+                url=f"http://127.0.0.1:{port}/api/v1/crab/embargo/update",
+                data=json.dumps(bad_payload).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as err_ctx:
+                urllib.request.urlopen(req_bad, timeout=3)
+            self.assertEqual(err_ctx.exception.code, 422)
+            err_body = json.loads(err_ctx.exception.read().decode("utf-8"))
+            self.assertEqual(err_body["error_code"], "INVALID_EMBARGO_WINDOW")
+            self.assertEqual(err_body["city"], "西安")
+
+            # Old revision and config_hash remain active; no broadcast happened.
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/healthz", timeout=3) as resp:
+                after = json.loads(resp.read().decode("utf-8"))
+            self.assertEqual(after["policy_revision"], 1)
+            self.assertEqual(after["config_hash"], before["config_hash"])
+
+            # A valid second window for an existing city publishes successfully.
+            good_payload = {
+                "expected_revision": 1,
+                "add_embargo_cities": [
+                    {
+                        "city": "重庆",
+                        "window_start_utc": "2026-09-20T00:00:00Z",
+                        "window_end_utc": "2026-09-22T00:00:00Z",
+                        "forecast_temp_c": 38.6,
+                        "reason_note": "追加停运窗",
+                    }
+                ],
+                "note": "second_cq_window",
+            }
+            req_good = urllib.request.Request(
+                url=f"http://127.0.0.1:{port}/api/v1/crab/embargo/update",
+                data=json.dumps(good_payload).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_good, timeout=3) as resp:
+                good_body = json.loads(resp.read().decode("utf-8"))
+            self.assertEqual(good_body["revision"], 2)
+            self.assertTrue(good_body["all_synchronized"])
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+
+    def test_pipeline_multi_window_coexistence_and_new_city_conservative_block(self) -> None:
+        """End-to-end: second same-city window intercepts; unknown city defaults + P8 block."""
+        runtime = build_crab_runtime(db_path=self.tmp_path / "e2e_multiwindow.db")
+
+        # Publish a second Chongqing window alongside the original one.
+        receipt = runtime.policy_store.update_embargo_policy(
+            PolicyUpdateCommand(
+                expected_revision=1,
+                add_embargo_cities=(
+                    {
+                        "city": "重庆",
+                        "window_start_utc": "2026-09-20T00:00:00Z",
+                        "window_end_utc": "2026-09-22T00:00:00Z",
+                        "forecast_temp_c": 38.6,
+                        "reason_note": "追加停运窗",
+                    },
+                ),
+                note="e2e_second_cq_window",
+            )
+        )
+        active = runtime.policy_store.get_active_policy()
+        self.assertEqual(
+            len([w for w in active.payload["embargo_cities"] if w["city"] == "重庆"]),
+            2,
+        )
+
+        # A query inside the second window is blocked; risk flag reaches fusion + ledger.
+        second_window_res = execute_recall_pipeline(
+            runtime,
+            query_text="阳澄湖 公4.0两 母3.0两 8只",
+            dest_city="重庆",
+            requested_boxes=1,
+            eval_time_utc="2026-09-21T10:00:00Z",
+        )
+        self.assertEqual(second_window_res["fusion"]["status"], "ALL_EMBARGO_BLOCKED")
+        self.assertIn("HEATWAVE_WINDOW_HIT", second_window_res["fusion"]["city_risk_flags"])
+        self.assertEqual(
+            second_window_res["fusion"]["block_orders"][0]["block_reason"],
+            "OVERHEAT_EMBARGO",
+        )
+
+        # Unknown city (no forecast, no transit): 28C/30h defaults + conservative P8 block.
+        new_city_res = execute_recall_pipeline(
+            runtime,
+            query_text="阳澄湖 公4.0两 母3.0两 8只",
+            dest_city="兰州",
+            requested_boxes=1,
+            eval_time_utc="2026-09-14T08:00:00Z",
+        )
+        self.assertTrue(new_city_res["fusion"]["is_new_city"])
+        self.assertEqual(new_city_res["fusion"]["status"], "ALL_EMBARGO_BLOCKED")
+        block_reasons = {
+            bo["block_reason"] for bo in new_city_res["fusion"]["block_orders"]
+        }
+        self.assertIn("NEW_CITY_DATA_GAP_BLOCK", block_reasons)
+
+        # Ledger block orders carry the same risk flags as the gate/fusion output.
+        stored_blocks = runtime.ledger.list_block_orders(limit=20)
+        lanzhou_blocks = [b for b in stored_blocks if b["dest_city"] == "兰州"]
+        self.assertTrue(lanzhou_blocks)
+        self.assertIn("NEW_CITY_DEFAULT_PROFILE", lanzhou_blocks[0]["risk_flags"])
+
 
 if __name__ == "__main__":
     unittest.main()

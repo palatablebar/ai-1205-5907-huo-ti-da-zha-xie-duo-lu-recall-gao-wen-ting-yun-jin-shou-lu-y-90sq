@@ -210,6 +210,69 @@ class TestCrabRankFusion(unittest.TestCase):
         self.assertEqual(outcome.ranked_ponds[0].pond_id, "POND-BALANCED-POS6")
         self.assertAlmostEqual(sum(outcome.probabilities), 1.0, places=6)
 
+    def test_gate_risk_flags_propagate_into_ranked_ponds_and_outcome(self) -> None:
+        """M5 ranking items and M7-bound payload share the gate's risk flags (same口径)."""
+        pond = _make_pond("POND-HEFEI-01", hist_clicks=100, hist_impr=500, hist_pos=1)
+        intent = self.parser.parse_raw(
+            "阳澄湖 公4.0两 8只", "合肥", eval_time_utc="2026-09-14T08:00:00Z"
+        )
+        lake_batch = LakeRecallBatch(
+            intent.trace_id,
+            (LakeRecallCandidate(pond, 6.2, 1, ("阳澄湖",), "hash-v2", 2),),
+            "hash-v2",
+            2,
+        )
+        vec_batch = WeightRecallBatch(
+            intent.trace_id,
+            (WeightRecallCandidate(pond, 0.96, 0.0, 0.96, 1),),
+            WeightSpecVector((0.8,) * 8, 2.2),
+        )
+        gate_outcome = GateBatchOutcome(
+            trace_id=intent.trace_id,
+            dest_city="合肥",
+            eval_time_utc=intent.eval_time_utc,
+            config_hash="hash-v2",
+            policy_revision=2,
+            shippable_pond_ids=("POND-HEFEI-01",),
+            evaluations={
+                pond.pond_id: EmbargoEvaluation(
+                    pond_id=pond.pond_id,
+                    verdict="ALLOW_WITH_ICE_PACK",
+                    shippable=True,
+                    ice_pack_required=True,
+                    winning_rule_id="P6_HEAT_ADVISORY_ICEPACK",
+                    winning_priority=60,
+                    block_reason="HEAT_ADVISORY_ICE_PACK",
+                    matched_rule_ids=("P6_HEAT_ADVISORY_ICEPACK",),
+                    transit_hours=12.0,
+                    ambient_temp_c=34.5,
+                    config_hash="hash-v2",
+                    risk_flags=("HEAT_ADVISORY_ICE_PACK_RISK",),
+                    is_new_city=False,
+                    transit_data_available=True,
+                    forecast_data_available=True,
+                )
+            },
+            block_orders=(),
+            city_risk_flags=("HEAT_ADVISORY_ICE_PACK_RISK",),
+            is_new_city=False,
+        )
+        outcome = self.fusion.fuse(intent, lake_batch, vec_batch, gate_outcome)
+        self.assertEqual(outcome.status, "SHIPPABLE")
+        self.assertEqual(
+            outcome.city_risk_flags, ("HEAT_ADVISORY_ICE_PACK_RISK",)
+        )
+        self.assertFalse(outcome.is_new_city)
+        ranked = outcome.ranked_ponds[0]
+        self.assertTrue(ranked.ice_pack_required)
+        self.assertEqual(ranked.gate_verdict, "ALLOW_WITH_ICE_PACK")
+        self.assertEqual(ranked.risk_flags, ("HEAT_ADVISORY_ICE_PACK_RISK",))
+        # Serialized payload keeps the flags for ledger persistence.
+        self.assertEqual(
+            outcome.to_dict()["ranked_ponds"][0]["risk_flags"],
+            ["HEAT_ADVISORY_ICE_PACK_RISK"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

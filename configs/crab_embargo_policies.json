@@ -5,6 +5,8 @@
   "max_water_temp_c": 29.5,
   "min_oxygen_mg_l": 5.0,
   "max_live_transit_hours": 36.0,
+  "new_city_default_temp_c": 28.0,
+  "new_city_default_transit_hours": 30.0,
   "dead_crab_claim_threshold": 0.035,
   "circuit_open": false,
   "active_lakes": [
@@ -101,6 +103,13 @@
       "verdict": "BLOCK",
       "block_reason": "QUOTA_EXCEEDED_BLOCK",
       "description": "当日出塘配额不足"
+    },
+    {
+      "rule_id": "P8_NEW_CITY_DATA_GAP",
+      "priority": 70,
+      "verdict": "BLOCK",
+      "block_reason": "NEW_CITY_DATA_GAP_BLOCK",
+      "description": "新城缺少气温预报与运时配置依据，保守拦截避免漏判热浪"
     }
   ]
 }

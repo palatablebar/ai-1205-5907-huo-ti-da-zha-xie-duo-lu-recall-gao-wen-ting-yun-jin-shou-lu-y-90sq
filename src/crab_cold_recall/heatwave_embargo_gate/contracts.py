@@ -68,6 +68,7 @@ class BlockOrder:
     transit_hours: float
     config_hash: str
     created_at_utc: str
+    risk_flags: tuple[str, ...] = field(default_factory=tuple)
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize block order for ledger storage and API response."""
@@ -86,6 +87,7 @@ class BlockOrder:
             "transit_hours": round(self.transit_hours, 2),
             "config_hash": self.config_hash,
             "created_at_utc": self.created_at_utc,
+            "risk_flags": list(self.risk_flags),
         }
 
 
@@ -104,6 +106,10 @@ class EmbargoEvaluation:
     transit_hours: float
     ambient_temp_c: float
     config_hash: str
+    risk_flags: tuple[str, ...] = field(default_factory=tuple)
+    is_new_city: bool = False
+    transit_data_available: bool = True
+    forecast_data_available: bool = True
 
 
 @dataclass(frozen=True)
@@ -120,3 +126,5 @@ class GateBatchOutcome:
     block_orders: tuple[BlockOrder, ...]
     hash_mismatch_detected: bool = False
     warnings: tuple[str, ...] = field(default_factory=tuple)
+    city_risk_flags: tuple[str, ...] = field(default_factory=tuple)
+    is_new_city: bool = False
