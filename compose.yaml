@@ -1,0 +1,27 @@
+services:
+  crab-cold-recall:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "${PORT:-18707}:8000"
+    environment:
+      CRAB_DB_PATH: /app/var/crab_recall.db
+      CRAB_PORT: "8000"
+    volumes:
+      - crab_cold_var:/app/var
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python3",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=2)"
+        ]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+
+volumes:
+  crab_cold_var:

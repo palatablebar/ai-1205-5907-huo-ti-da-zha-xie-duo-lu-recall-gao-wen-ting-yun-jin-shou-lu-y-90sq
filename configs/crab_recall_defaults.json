@@ -1,0 +1,30 @@
+{
+  "bm25": {
+    "k1": 1.4,
+    "b": 0.65,
+    "default_top_k": 10
+  },
+  "weight_vector": {
+    "default_top_k": 10,
+    "male_weight_dim": 1.25,
+    "female_weight_dim": 1.25,
+    "box_count_dim": 0.9,
+    "cold_chain_dim": 1.0
+  },
+  "fusion": {
+    "zscore_bm25_weight": 0.42,
+    "zscore_vec_weight": 0.38,
+    "rrf_weight": 0.20,
+    "rrf_k": 60,
+    "ips_eta": 0.65,
+    "ips_min_propensity": 0.20,
+    "ips_blend": 0.25,
+    "softmax_temperature": 1.0,
+    "ood_energy_threshold": -0.85,
+    "ood_min_domain_signal": 0.25
+  },
+  "storage": {
+    "snapshot_filename": "crab_recall_ledger_snapshot.json",
+    "policy_snapshot_filename": "crab_embargo_policy_snapshot.json"
+  }
+}

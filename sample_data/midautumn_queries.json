@@ -1,0 +1,42 @@
+[
+  {
+    "case_id": "Q-SH-01",
+    "query": "阳澄湖 公4.0两 母3.0两 8只 中秋礼盒",
+    "dest_city": "上海",
+    "requested_boxes": 2,
+    "eval_time_utc": "2026-09-14T08:00:00Z",
+    "expected_outcome": "SHIPPABLE"
+  },
+  {
+    "case_id": "Q-GZ-02",
+    "query": "固城湖 公4.0两 母3.0两 8只 中秋礼盒",
+    "dest_city": "广州",
+    "requested_boxes": 1,
+    "eval_time_utc": "2026-09-14T10:30:00Z",
+    "expected_outcome": "ALLOW_WITH_ICE_PACK"
+  },
+  {
+    "case_id": "Q-CQ-03",
+    "query": "阳澄湖 公4.5两 母3.5两 8只 商务礼盒",
+    "dest_city": "重庆",
+    "requested_boxes": 3,
+    "eval_time_utc": "2026-09-14T12:00:00Z",
+    "expected_outcome": "ALL_EMBARGO_BLOCKED"
+  },
+  {
+    "case_id": "Q-BJ-04",
+    "query": "太湖 公5.0两 母3.8两 6只 商务礼盒",
+    "dest_city": "北京",
+    "requested_boxes": 2,
+    "eval_time_utc": "2026-09-15T06:00:00Z",
+    "expected_outcome": "SHIPPABLE"
+  },
+  {
+    "case_id": "Q-OOD-05",
+    "query": "iPhone 16 Pro 磁吸防摔手机壳 磨砂黑",
+    "dest_city": "上海",
+    "requested_boxes": 1,
+    "eval_time_utc": "2026-09-14T08:00:00Z",
+    "expected_outcome": "OOD_REJECTED"
+  }
+]

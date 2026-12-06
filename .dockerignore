@@ -1,0 +1,9 @@
+__pycache__/
+*.py[cod]
+*.pyo
+.pytest_cache/
+.git/
+var/*.db
+var/*.db-wal
+var/*.db-shm
+var/*.json

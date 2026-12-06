@@ -1,0 +1,106 @@
+{
+  "revision": 1,
+  "heatwave_temp_c": 37.0,
+  "advisory_temp_c": 33.0,
+  "max_water_temp_c": 29.5,
+  "min_oxygen_mg_l": 5.0,
+  "max_live_transit_hours": 36.0,
+  "dead_crab_claim_threshold": 0.035,
+  "circuit_open": false,
+  "active_lakes": [
+    "阳澄湖",
+    "固城湖",
+    "兴化",
+    "太湖",
+    "洪泽湖",
+    "高邮湖"
+  ],
+  "blocked_lakes": [],
+  "embargo_cities": [
+    {
+      "city": "吐鲁番",
+      "window_start_utc": "2026-09-10T00:00:00Z",
+      "window_end_utc": "2026-09-25T00:00:00Z",
+      "forecast_temp_c": 41.5,
+      "reason_note": "高温干热空气超温禁运"
+    },
+    {
+      "city": "重庆",
+      "window_start_utc": "2026-09-12T04:00:00Z",
+      "window_end_utc": "2026-09-18T16:00:00Z",
+      "forecast_temp_c": 39.2,
+      "reason_note": "秋老虎持续高温停运"
+    },
+    {
+      "city": "武汉",
+      "window_start_utc": "2026-09-13T00:00:00Z",
+      "window_end_utc": "2026-09-16T12:00:00Z",
+      "forecast_temp_c": 38.0,
+      "reason_note": "长江中游高温限流"
+    }
+  ],
+  "city_ambient_temps_c": {
+    "上海": 27.5,
+    "杭州": 28.8,
+    "苏州": 27.2,
+    "南京": 33.6,
+    "北京": 25.0,
+    "广州": 34.4,
+    "深圳": 33.8,
+    "重庆": 31.5,
+    "武汉": 30.8,
+    "吐鲁番": 32.0,
+    "成都": 30.5
+  },
+  "rules": [
+    {
+      "rule_id": "P6_HEAT_ADVISORY_ICEPACK",
+      "priority": 60,
+      "verdict": "ALLOW_WITH_ICE_PACK",
+      "block_reason": "HEAT_ADVISORY_ICE_PACK",
+      "description": "城市预报温度处于33C-37C区间，强制加配双层干冰与充氧袋"
+    },
+    {
+      "rule_id": "P4_TRANSIT_DURATION_CAP",
+      "priority": 80,
+      "verdict": "BLOCK",
+      "block_reason": "TRANSIT_TIMEOUT_BLOCK",
+      "description": "冷链直达预计耗时超过活发时效上限"
+    },
+    {
+      "rule_id": "P1_EXTREME_HEATWAVE",
+      "priority": 100,
+      "verdict": "BLOCK",
+      "block_reason": "OVERHEAT_EMBARGO",
+      "description": "目的城市命中半开高温停运时间窗或预报超温"
+    },
+    {
+      "rule_id": "P2_OXYGEN_DEFICIT",
+      "priority": 90,
+      "verdict": "BLOCK",
+      "block_reason": "OXYGEN_STARVATION_BLOCK",
+      "description": "塘口溶氧低于安全基线，存在断氧死蟹风险"
+    },
+    {
+      "rule_id": "P3_WATER_TEMP_SPIKE",
+      "priority": 85,
+      "verdict": "BLOCK",
+      "block_reason": "WATER_TEMP_OVERHEAT_BLOCK",
+      "description": "塘口表层水温过高导致蜕壳期应激死蟹风险"
+    },
+    {
+      "rule_id": "P5_CIRCUIT_BREAKER_HOLD",
+      "priority": 95,
+      "verdict": "BLOCK",
+      "block_reason": "CIRCUIT_BREAKER_BLOCK",
+      "description": "死蟹理赔率越线触发全局履约熔断"
+    },
+    {
+      "rule_id": "P7_QUOTA_SHORTFALL",
+      "priority": 50,
+      "verdict": "BLOCK",
+      "block_reason": "QUOTA_EXCEEDED_BLOCK",
+      "description": "当日出塘配额不足"
+    }
+  ]
+}

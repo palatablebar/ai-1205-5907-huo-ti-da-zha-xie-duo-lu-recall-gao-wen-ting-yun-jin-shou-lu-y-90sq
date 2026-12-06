@@ -1,0 +1,50 @@
+[
+  {
+    "case_id": "DIRTY-WEIGHT-01",
+    "description": "异常两重规格（公-3.0两、99只）触发解析退化标记但安全回退",
+    "query": "阳澄湖 公-3.0两 99只 礼盒",
+    "dest_city": "上海",
+    "requested_boxes": 1,
+    "eval_time_utc": "2026-09-14T08:00:00Z"
+  },
+  {
+    "case_id": "DIRTY-WINDOW-START-02",
+    "description": "半开区间左端点 t == start (2026-09-12T12:00:00+08:00 == 04:00:00Z) 必须命中重庆高温禁运",
+    "query": "阳澄湖 公4.0两 母3.0两 8只",
+    "dest_city": "重庆",
+    "requested_boxes": 1,
+    "eval_time_utc": "2026-09-12T12:00:00+08:00"
+  },
+  {
+    "case_id": "DIRTY-WINDOW-END-03",
+    "description": "半开区间右端点 t == end (2026-09-18T16:00:00Z) 禁运窗口刚好解除",
+    "query": "阳澄湖 公4.0两 母3.0两 8只",
+    "dest_city": "重庆",
+    "requested_boxes": 1,
+    "eval_time_utc": "2026-09-18T16:00:00Z"
+  },
+  {
+    "case_id": "DIRTY-OOD-04",
+    "description": "非生鲜异域查询（工业级无水乙醇）触发自由能 OOD 拒识",
+    "query": "工业级无水乙醇 99.5% 桶装",
+    "dest_city": "上海",
+    "requested_boxes": 1,
+    "eval_time_utc": "2026-09-14T09:00:00Z"
+  },
+  {
+    "case_id": "DIRTY-EMPTY-QUOTA-05",
+    "description": "超大采购箱数导致配额与转运全量拦截，测试空可发集保护",
+    "query": "兴化 公4.0两 母3.0两 10只",
+    "dest_city": "吐鲁番",
+    "requested_boxes": 500,
+    "eval_time_utc": "2026-09-14T09:00:00Z"
+  },
+  {
+    "case_id": "DIRTY-BAD-TS-06",
+    "description": "非法时间戳输入触发解析异常标记与默认安全UTC兜底",
+    "query": "固城湖 母3.2两 8只 礼盒",
+    "dest_city": "南京",
+    "requested_boxes": 1,
+    "eval_time_utc": "not-a-valid-timestamp"
+  }
+]
